@@ -6959,6 +6959,20 @@ func jsNestedFunctionDecl(n *sitter.Node) bool {
 	return false
 }
 
+// jsNestedClassDecl reports a class declaration written inside a function
+// body; the top-level visitor does not descend into function bodies.
+func jsNestedClassDecl(n *sitter.Node) bool {
+	if n.Type() != "class_declaration" && n.Type() != "abstract_class_declaration" {
+		return false
+	}
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if jsFunctionLike(p.Type()) {
+			return true
+		}
+	}
+	return false
+}
+
 // jsLocalFunctions emits every nested function declaration as a function
 // symbol marked "local": visible only inside the function that declares it
 // (consumers scope bare calls by that). socket.io's parser-v3 encodeOne
@@ -6968,6 +6982,18 @@ func jsLocalFunctions(root *sitter.Node, filePath, blobSHA, language string, src
 	walk = func(n *sitter.Node) {
 		if n == nil {
 			return
+		}
+		if jsNestedClassDecl(n) {
+			// A class declared in a function body (a test's describe
+			// callback, a factory) is indexed with its methods, marked
+			// local: hono's `class ExtendedHono extends Hono` inside
+			// describe(() => ...) overrides basePath, and the override
+			// was missing from Hono.basePath's family (2026-11-28).
+			start := len(*out)
+			jsClassDecl(n, filePath, blobSHA, language, src, imports, "", false, out)
+			if len(*out) > start {
+				(*out)[start].Modifiers = append((*out)[start].Modifiers, "local")
+			}
 		}
 		if jsNestedFunctionDecl(n) {
 			if sym := jsNamedSym(n, "name", filePath, blobSHA, language, src, imports, astkit.KindFunction, "", false); sym != nil {
