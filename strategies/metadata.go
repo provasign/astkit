@@ -2,6 +2,7 @@ package strategies
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1962,30 +1963,53 @@ func pythonDecoratorCallSites(decoratedDef *sitter.Node, src []byte) []astkit.Ca
 	return out
 }
 
-// jsDecorators returns the names of decorators applied to a TS class/method.
-// Decorators are previous siblings of type "decorator".
+// jsDecorators returns the names of the decorators applied to a TS/JS class
+// or member, in source order. The grammar puts them in one of three places:
+// in front of a method, as its siblings in the class body; inside a field or
+// a class; and in front of `export class`, inside the export statement.
+//
+// Only the ones directly in front of a member are its own: a class body holds
+// the decorators of all its methods as siblings, and every method used to
+// get those of the methods before it as well.
 func jsDecorators(n *sitter.Node, src []byte) []string {
-	parent := n.Parent()
-	if parent == nil {
-		return nil
+	var nodes []*sitter.Node
+	for c := n.PrevSibling(); c != nil; c = c.PrevSibling() {
+		if t := c.Type(); t == "comment" {
+			continue
+		} else if t != "decorator" {
+			break
+		}
+		nodes = append(nodes, c)
 	}
+	slices.Reverse(nodes)
+	if parent := n.Parent(); parent != nil && parent.Type() == "export_statement" && len(nodes) == 0 {
+		nodes = jsDecoratorChildren(parent)
+	}
+	nodes = append(nodes, jsDecoratorChildren(n)...)
 	var out []string
-	for i := 0; i < int(parent.ChildCount()); i++ {
-		c := parent.Child(i)
+	for _, c := range nodes {
+		if text := strings.TrimPrefix(strings.TrimSpace(c.Content(src)), "@"); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// jsDecoratorChildren returns the decorators at the start of n. They come
+// before everything else in it but modifiers.
+func jsDecoratorChildren(n *sitter.Node) []*sitter.Node {
+	var out []*sitter.Node
+	for i := 0; i < int(n.ChildCount()); i++ {
+		c := n.Child(i)
 		if c == nil {
 			continue
 		}
-		// Decorators precede the symbol node in the parent.
-		if c.Type() != "decorator" {
-			continue
-		}
-		if c.StartByte() >= n.StartByte() {
-			break
-		}
-		text := strings.TrimSpace(c.Content(src))
-		text = strings.TrimPrefix(text, "@")
-		if text != "" {
-			out = append(out, text)
+		switch t := c.Type(); {
+		case t == "decorator":
+			out = append(out, c)
+		case t == "comment" || t == "export" || t == "default" || t == "abstract" || t == "accessibility_modifier" || t == "static" || t == "readonly" || t == "declare" || t == "override_modifier":
+		default:
+			return out
 		}
 	}
 	return out
